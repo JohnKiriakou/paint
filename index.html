@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>shitty paint</title>
+    <style>
+        body, html { 
+            margin: 0; 
+            padding: 0; 
+            width: 100%; 
+            height: 100%; 
+            overflow: hidden; 
+            background: #222; 
+            font-family: sans-serif; 
+        }
+        
+        #app { 
+            display: flex; 
+            height: 100vh; 
+        }
+
+        #toolbar { 
+            width: 100px; 
+            background: #333; 
+            display: flex; 
+            flex-direction: column; 
+            padding: 10px; 
+            gap: 10px; 
+            border-right: 1px solid #444; 
+        }
+
+        #canvas-wrapper { 
+            flex-grow: 1; 
+            position: relative; 
+            overflow: hidden; 
+            cursor: default; 
+        }
+
+        #palette { 
+            width: 100px; 
+            background: #333; 
+            display: flex; 
+            flex-direction: column; 
+            padding: 10px; 
+            gap: 10px; 
+            border-left: 1px solid #444; 
+        }
+
+        canvas { 
+            position: absolute; 
+            top: 0; 
+            left: 0; 
+            transform-origin: 0 0; 
+        }
+        #canvas { background: white; }
+        #temp-canvas { pointer-events: none; }
+
+        #cursor-preview { 
+            position: absolute; 
+            pointer-events: none; 
+            border-radius: 50%; 
+            background-color: white; 
+            mix-blend-mode: difference; 
+            z-index: 100; 
+        }
+
+        button { 
+            padding: 10px; 
+            border: 1px solid #555; 
+            background: #444; 
+            color: white; 
+            cursor: pointer; 
+            border-radius: 4px; 
+        }
+        button.active { 
+            border: 2px solid #fff; 
+            background: #666; 
+        }
+        
+        input[type="range"] { width: 100%; }
+        
+        .label { 
+            color: #aaa; 
+            font-size: 12px; 
+            margin-top: 10px; 
+        }
+        hr {
+            width: 100%; 
+            margin: 10px 0;
+            border-color: #555;
+        }
+    </style>
+</head>
+<body>
+
+<div id="cursor-preview"></div>
+
+<div id="app">
+    <div id="toolbar">
+        <div style="display: flex; gap: 5px;">
+            <button id="btn-undo" style="flex: 1;">⟲</button>
+            <button id="btn-redo" style="flex: 1;">⟳</button>
+        </div>
+        <button id="btn-brush" class="active">Brush</button>
+        <button id="btn-double">Double</button>
+        <button id="btn-eraser">Eraser</button>
+        <div class="label">Size</div>
+        <input type="range" id="size" min="2" max="50" value="10">
+    </div>
+
+    <div id="canvas-wrapper" oncontextmenu="return false;">
+        <canvas id="canvas" width="1920" height="1080"></canvas>
+        <canvas id="temp-canvas" width="1920" height="1080"></canvas>
+    </div>
+
+    <div id="palette">
+        <div class="label">Primary</div>
+        <input type="color" id="color1" value="#ff0000">
+        <div class="label">Secondary</div>
+        <input type="color" id="color2" value="#000000">
+        <div class="label">Canvas BG</div>
+        <input type="color" id="bg-color" value="#ffffff">
+
+        <hr>
+
+        <button id="btn-save">Save (json)</button>
+        <button id="btn-export">Export (webp)</button>
+        <input type="file" id="load-file" style="display:none" accept=".json">
+        <button onclick="document.getElementById('load-file').click()">Load (json)</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const tempCanvas = document.getElementById('temp-canvas');
+    const tCtx = tempCanvas.getContext('2d');
+    const wrapper = document.getElementById('canvas-wrapper');
+    const cursor = document.getElementById('cursor-preview');
+    const sizeInput = document.getElementById('size');
+    const toolbar = document.getElementById('toolbar');
+
+    let undoStack = [canvas.toDataURL()]; 
+    let redoStack = [];
+    const MAX_HISTORY = 20; 
+    let isDrawing = false;
+    let tool = 'brush'; 
+    let scale = 1;
+    let offsetX = 100, offsetY = 50;
+
+    function saveState() {
+        undoStack.push(canvas.toDataURL());
+        redoStack = []; 
+        if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    }
+
+    function updateTransform() {
+        const transform = `translate(${offsetX}px, ${offsetY}px) scale(${scale})`;
+        canvas.style.transform = transform;
+        tempCanvas.style.transform = transform;
+    }
+
+    function undo() {
+        if (undoStack.length <= 1) return;
+        redoStack.push(undoStack.pop());
+        const previousState = undoStack[undoStack.length - 1];
+        restoreState(previousState);
+    }
+
+    function redo() {
+        if (redoStack.length === 0) return;
+        const nextState = redoStack.pop();
+        undoStack.push(nextState);
+        restoreState(nextState);
+    }
+
+    function restoreState(dataUrl) {
+        const img = new Image();
+        img.src = dataUrl;
+        img.onload = () => {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0);
+        };
+    }
+
+    function renderStroke(context) {
+        const size = parseInt(sizeInput.value);
+        const c1 = document.getElementById('color1').value;
+        const c2 = document.getElementById('color2').value;
+
+        context.lineCap = 'round';
+        context.lineJoin = 'round';
+
+        if (tool === 'eraser') {
+            context.globalCompositeOperation = 'destination-out';
+            context.lineWidth = size;
+            context.stroke();
+            context.globalCompositeOperation = 'source-over';
+        } else if (tool === 'double') {
+            context.lineWidth = size + 10;
+            context.strokeStyle = c2;
+            context.stroke();
+            context.lineWidth = size;
+            context.strokeStyle = c1;
+            context.stroke();
+        } else {
+            context.lineWidth = size;
+            context.strokeStyle = c1;
+            context.stroke();
+        }
+    }
+
+    function getMousePos(e) {
+        const rect = canvas.getBoundingClientRect();
+        return [(e.clientX - rect.left) / scale, (e.clientY - rect.top) / scale];
+    }
+    
+    function updateCursorPreview(size, isCentered = false) {
+        const radius = (size / 2) * scale;
+        cursor.style.width = (radius * 2) + 'px';
+        cursor.style.height = (radius * 2) + 'px';
+        
+        if (isCentered) {
+            const wrapperRect = wrapper.getBoundingClientRect();
+            cursor.style.left = (wrapperRect.left + (wrapperRect.width / 2) - radius) + 'px';
+            cursor.style.top = (wrapperRect.top + (wrapperRect.height / 2) - radius) + 'px';
+        }
+    }
+
+    updateTransform();
+    saveState();
+
+    
+    wrapper.addEventListener('wheel', e => {
+        e.preventDefault();
+        const zoomDelta = e.deltaY * -0.001;
+        const newScale = Math.min(Math.max(0.1, scale + zoomDelta), 5);
+        
+        const mouseX = (e.clientX - offsetX) / scale;
+        const mouseY = (e.clientY - offsetY) / scale;
+        
+        offsetX = e.clientX - mouseX * newScale;
+        offsetY = e.clientY - mouseY * newScale;
+        
+        scale = newScale;
+        updateTransform();
+    }, { passive: false });
+
+    wrapper.addEventListener('mousedown', e => {
+        if (e.button === 1) return;
+        isDrawing = true;
+        
+        const [x, y] = getMousePos(e);
+        const activeCtx = (tool === 'eraser') ? ctx : tCtx;
+        
+        activeCtx.beginPath();
+        activeCtx.moveTo(x, y);
+        activeCtx.lineTo(x, y);
+        renderStroke(activeCtx);
+    });
+
+    wrapper.addEventListener('mousemove', e => {
+        if (e.buttons === 4) { 
+            offsetX += e.movementX; 
+            offsetY += e.movementY; 
+            updateTransform(); 
+            return; 
+        }
+        if (!isDrawing) return;
+
+        const [x, y] = getMousePos(e);
+        const activeCtx = (tool === 'eraser') ? ctx : tCtx;
+        
+        activeCtx.lineTo(x, y);
+        renderStroke(activeCtx);
+    });
+
+    wrapper.addEventListener('mouseup', () => {
+        if (!isDrawing) return;
+        isDrawing = false;
+        
+        if (tool !== 'eraser') {
+            ctx.drawImage(tempCanvas, 0, 0);
+            tCtx.clearRect(0, 0, tempCanvas.width, tempCanvas.height);
+        }
+        
+        saveState();
+    });
+
+    toolbar.addEventListener('mouseenter', () => {
+        updateCursorPreview(sizeInput.value, true);
+        cursor.style.display = 'block';
+    });
+
+    sizeInput.addEventListener('input', () => {
+        updateCursorPreview(sizeInput.value, true);
+    });
+
+    toolbar.addEventListener('mouseleave', () => {
+        if (!isDrawing) cursor.style.display = 'none';
+    });
+
+    window.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.key === 'z') { e.preventDefault(); undo(); }
+        if (e.ctrlKey && e.key === 'y') { e.preventDefault(); redo(); }
+    });
+
+    document.getElementById('btn-undo').addEventListener('click', undo);
+    document.getElementById('btn-redo').addEventListener('click', redo);
+
+    ['brush', 'double', 'eraser'].forEach(t => {
+        document.getElementById(`btn-${t}`).addEventListener('click', (e) => {
+            tool = t;
+            document.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+            e.target.classList.add('active');
+        });
+    });
+
+    document.getElementById('bg-color').addEventListener('input', (e) => {
+        canvas.style.backgroundColor = e.target.value;
+    });
+
+    document.getElementById('btn-export').addEventListener('click', () => {
+        const exportCanvas = document.createElement('canvas');
+        exportCanvas.width = canvas.width;
+        exportCanvas.height = canvas.height;
+        const eCtx = exportCanvas.getContext('2d');
+        
+        eCtx.fillStyle = document.getElementById('bg-color').value;
+        eCtx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+        eCtx.drawImage(canvas, 0, 0);
+        
+        const link = document.createElement('a');
+        link.download = 'my-art.webp';
+        link.href = exportCanvas.toDataURL('image/webp', 0.8); 
+        link.click();
+    });
+
+    document.getElementById('btn-save').addEventListener('click', () => {
+        const project = {
+            bgColor: document.getElementById('bg-color').value,
+            imageData: canvas.toDataURL('image/webp', 0.5) 
+        };
+        const blob = new Blob([JSON.stringify(project)], {type: 'application/json'});
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'project.json';
+        link.click();
+    });
+
+    document.getElementById('load-file').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            const project = JSON.parse(event.target.result);
+            
+            document.getElementById('bg-color').value = project.bgColor;
+            canvas.style.backgroundColor = project.bgColor;
+            
+            const img = new Image();
+            img.onload = () => {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0);
+                saveState();
+            };
+            img.src = project.imageData;
+        };
+        reader.readAsText(file);
+    });
+</script>
+</body>
+</html>
